@@ -180,6 +180,10 @@ as `wazuh_mirror` in `pve-sbom-status` and on the dashboards.
 The OpenSearch user needs the extra read role in
 [`deploy/opensearch-role-wazuh.json`](deploy/opensearch-role-wazuh.json).
 
+Guests are still collected over SSH in this mode. Whether the Wazuh 5 agent could replace SSH
+(short answer: only as a scheduled push, not on demand) is researched in
+[`docs/wazuh5-agent-collection.md`](docs/wazuh5-agent-collection.md).
+
 ## Limitations
 
 - RPM-based guests are inventoried but not matched against OSV.
