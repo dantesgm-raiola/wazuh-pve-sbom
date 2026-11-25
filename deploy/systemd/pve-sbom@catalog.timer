@@ -1,0 +1,11 @@
+[Unit]
+Description=pve-sbom catalog stage (refresh NVD catalog)
+
+[Timer]
+OnCalendar=*-*-* 00/6:00:00
+RandomizedDelaySec=5m
+Persistent=true
+Unit=pve-sbom@catalog.service
+
+[Install]
+WantedBy=timers.target

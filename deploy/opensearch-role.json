@@ -1,0 +1,10 @@
+{
+  "description": "pve-sbom writer: its own pve-sbom-* indices only.",
+  "cluster_permissions": [],
+  "index_permissions": [
+    {
+      "index_patterns": ["pve-sbom-*"],
+      "allowed_actions": ["crud", "create_index", "indices:data/write/delete/byquery", "indices:data/write/update/byquery"]
+    }
+  ]
+}

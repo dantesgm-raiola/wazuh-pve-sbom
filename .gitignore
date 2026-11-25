@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+
+# Local configuration and secrets - copy the *.example files instead
+config.yml
+*.env
+!.env.example

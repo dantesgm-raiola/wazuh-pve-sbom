@@ -1,0 +1,11 @@
+[Unit]
+Description=pve-sbom inventory stage (collect node and guest packages)
+
+[Timer]
+OnCalendar=*-*-* 01/12:00:00
+RandomizedDelaySec=5m
+Persistent=true
+Unit=pve-sbom@inventory.service
+
+[Install]
+WantedBy=timers.target

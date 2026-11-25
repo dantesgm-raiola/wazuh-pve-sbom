@@ -1,0 +1,48 @@
+# pve-sbom configuration. Copy to config.yml (or point PVE_SBOM_CONFIG at it).
+# No secrets here: OpenSearch and SSH credentials come from the environment (see .env.example).
+
+proxmox:
+  # Nodes to scan. With discover_cluster on, one node per cluster is enough.
+  nodes:
+    - host: pve1.example.com          # address ssh connects to
+      # name: pve1                    # optional; learned from the cluster when discovery is on
+
+  # Ask each listed node for its cluster members (`pvesh get /cluster/status`) and scan them too.
+  discover_cluster: true
+
+  # Discovered members are addressed by their corosync link IP, which is often on a
+  # cluster-only network. When true, they are reached through the node they were discovered
+  # from (ssh ProxyCommand). Set false if those IPs are directly reachable.
+  jump_through_seed: true
+
+  # Where the nodes' own OS packages come from:
+  #   ssh   - collected over SSH like the guests and matched against OSV (default)
+  #   off   - don't inventory node packages
+  # Extensions can add modes, e.g. `wazuh` (pve_wazuh, needs `wazuh.enabled: true` below).
+  host_packages: ssh
+
+  # Seconds a single guest gets to list its packages (qm guest exec / pct exec).
+  guest_exec_timeout: 60
+
+# CVEs for the Proxmox VE platform itself, from NVD. `label` must stay
+# "proxmox-virtual-environment" for the platform version to be matched.
+nvd:
+  products:
+    - label: proxmox-virtual-environment
+      part: a
+      vendor: proxmox
+      product: virtual_environment
+
+# CISA KEV + FIRST EPSS enrichment of findings (public bulk downloads, no key needed).
+enrich:
+  enabled: true
+
+# --- Extensions ---------------------------------------------------------------------------
+# Each extension has its own section and is loaded only when `enabled: true`.
+
+# pve_wazuh: Wazuh add-on. Requires Wazuh 5.x and read access to its wazuh-states-* indices on
+# the indexer (deploy/opensearch-role-wazuh.json) - see README.
+wazuh:
+  enabled: false
+  agent_group: proxmox                # every agent in this group is scanned as a Proxmox node
+  management_interface: vmbr0         # the agent's IPv4 on this interface is used to SSH in

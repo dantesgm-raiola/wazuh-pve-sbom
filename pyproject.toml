@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pve-sbom"
+version = "0.1.0"
+description = "Agentless package inventory (SBOM) and CVE correlation for Proxmox VE nodes, VMs and LXC containers, stored in OpenSearch"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.28",
+    "PyYAML>=6.0",
+    "python-debian>=0.1.49",
+]
+keywords = ["proxmox", "sbom", "cve", "vulnerability", "opensearch", "wazuh", "osv"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Security",
+    "Topic :: System :: Systems Administration",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.scripts]
+pve-sbom = "pve_sbom.cli:main"
+
+# Add-ons plug into pve_sbom through this group; the name is also the config.yml section that
+# enables them. pve_wazuh is imported only when `wazuh.enabled: true`.
+[project.entry-points."pve_sbom.extensions"]
+wazuh = "pve_wazuh:extension"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

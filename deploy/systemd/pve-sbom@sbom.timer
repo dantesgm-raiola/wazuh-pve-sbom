@@ -1,0 +1,11 @@
+[Unit]
+Description=pve-sbom sbom stage (recompute SBOM summary)
+
+[Timer]
+OnCalendar=*-*-* *:50:00
+RandomizedDelaySec=2m
+Persistent=true
+Unit=pve-sbom@sbom.service
+
+[Install]
+WantedBy=timers.target

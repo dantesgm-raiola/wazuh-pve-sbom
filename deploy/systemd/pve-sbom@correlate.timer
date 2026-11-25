@@ -1,0 +1,11 @@
+[Unit]
+Description=pve-sbom correlate stage (match packages against OSV/NVD, enrich)
+
+[Timer]
+OnCalendar=*-*-* *:20:00
+RandomizedDelaySec=2m
+Persistent=true
+Unit=pve-sbom@correlate.service
+
+[Install]
+WantedBy=timers.target

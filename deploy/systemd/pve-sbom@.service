@@ -1,0 +1,20 @@
+# One unit per stage: pve-sbom@catalog, pve-sbom@inventory, pve-sbom@correlate, pve-sbom@sbom.
+# Started by the matching pve-sbom@<stage>.timer.
+[Unit]
+Description=pve-sbom %i stage
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=pve-sbom
+EnvironmentFile=/etc/pve-sbom/pve-sbom.env
+Environment=PVE_SBOM_CONFIG=/etc/pve-sbom/config.yml
+ExecStart=/opt/pve-sbom/venv/bin/pve-sbom run --stage %i
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+# ssh needs to record node host keys
+StateDirectory=pve-sbom
+Environment=HOME=/var/lib/pve-sbom
