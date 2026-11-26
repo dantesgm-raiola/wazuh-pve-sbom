@@ -10,11 +10,13 @@ The add-on is imported only when its section has `enabled: true`, and must resol
 `Extension`. An extension can:
 
   - validate its own config section (raise config.ConfigError),
-  - add node sources: functions ctx -> [Node], merged with proxmox.nodes before cluster
-    expansion (see nodes.py),
+  - provide scanners: other ways to read the nodes, selected with `proxmox.scanner: <name>`
+    (see pve_sbom.scanners; a push transport's reader is the typical case),
+  - add node sources for the ssh scanner: functions ctx -> [Node], merged with proxmox.nodes
+    before cluster expansion (see scanners/ssh/nodes.py),
   - provide host package sources: alternatives to SSH for the nodes' own packages, selected with
-    `proxmox.host_packages: <mode>`. The source's collector takes the `hosts` slot of the
-    inventory stage, and its health tile replaces the SSH one in the dashboards.
+    `proxmox.host_packages: <mode>` instead of `scan`. The source's collector runs right after
+    the inventory, and its health tile replaces the `hosts` one in the dashboards.
 """
 from dataclasses import dataclass, field
 from importlib.metadata import entry_points
@@ -22,6 +24,7 @@ from typing import Callable
 
 from pve_sbom.config import CORE_SECTIONS, ConfigError
 from pve_sbom.context import NodeSource
+from pve_sbom.scanners import Scanner
 
 GROUP = "pve_sbom.extensions"
 Collector = Callable[["Context"], None]
@@ -38,6 +41,7 @@ class HostPackageSource:
 class Extension:
     name: str
     validate: Callable[[dict], None] | None = None
+    scanners: dict[str, Scanner] = field(default_factory=dict)
     node_sources: tuple[NodeSource, ...] = ()
     host_package_sources: dict[str, HostPackageSource] = field(default_factory=dict)
 

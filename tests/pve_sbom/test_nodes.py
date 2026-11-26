@@ -2,8 +2,9 @@ import json
 
 from conftest import FakeSSH, FakeStore
 from pve_sbom.context import Context
-from pve_sbom.nodes import parse_cluster_status
-from pve_sbom.ssh import SSH, Node, SSHError
+from pve_sbom.scanners.collect import parse_cluster_status
+from pve_sbom.scanners.ssh.nodes import Node
+from pve_sbom.scanners.ssh.transport import SSH, SSHError
 
 CLUSTER = json.dumps([
     {"id": "cluster", "name": "lab", "nodes": 3, "quorate": 1, "type": "cluster", "version": 3},

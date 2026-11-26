@@ -1,4 +1,4 @@
-"""Works out which Proxmox nodes to scan.
+"""Works out which Proxmox nodes the ssh scanner connects to.
 
 Sources, in order:
   1. `proxmox.nodes` in config.yml
@@ -10,30 +10,30 @@ Sources, in order:
      reached through the seed node, which can always route to them. On a Proxmox cluster root's
      authorized_keys is shared by every node, so the same key works for all of them.
 """
-import json
 import logging
+from dataclasses import dataclass
 
 from pve_sbom.config import section
-from pve_sbom.ssh import Node, SSHError
+from pve_sbom.scanners.collect import CommandError, parse_cluster_status
 
 log = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class Node:
+    """A Proxmox VE node to connect to."""
+    host: str                  # address ssh connects to
+    name: str | None = None    # Proxmox node name, when known
+    cluster: str | None = None
+    jump: str | None = None    # reach `host` through this node (ProxyCommand), for cluster-network IPs
+
+    @property
+    def label(self) -> str:
+        return self.name or self.host
+
+
 def static_nodes(cfg: dict) -> list[Node]:
     return [Node(host=str(n["host"]), name=n.get("name")) for n in section(cfg, "proxmox").get("nodes") or []]
-
-
-def parse_cluster_status(text: str) -> tuple[str | None, list[dict]]:
-    """`pvesh get /cluster/status --output-format json` -> (cluster name or None, node entries).
-    A standalone (non-clustered) node reports only its own node entry."""
-    cluster, members = None, []
-    for entry in json.loads(text):
-        if entry.get("type") == "cluster":
-            cluster = entry.get("name")
-        elif entry.get("type") == "node":
-            members.append({"name": entry.get("name"), "ip": entry.get("ip"),
-                            "local": bool(entry.get("local")), "online": bool(entry.get("online", 1))})
-    return cluster, members
 
 
 def resolve_nodes(ctx) -> list[Node]:
@@ -61,7 +61,7 @@ def resolve_nodes(ctx) -> list[Node]:
         try:
             cluster, members = parse_cluster_status(
                 ctx.ssh.run(seed, "pvesh get /cluster/status --output-format json", timeout=30))
-        except (SSHError, ValueError) as e:
+        except (CommandError, ValueError) as e:
             log.warning("cluster discovery via %s failed, scanning it alone: %s", seed.label, e)
             result.setdefault(seed.name or seed.host, seed)
             continue

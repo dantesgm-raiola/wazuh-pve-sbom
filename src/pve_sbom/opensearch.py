@@ -152,6 +152,14 @@ class Store:
                 return
             body["search_after"] = hits[-1]["sort"]
 
+    def search(self, index: str, body: dict) -> list[dict]:
+        """One search request; returns its hits. A missing index returns []."""
+        resp = self.session.post(f"{self.url}/{index}/_search", json=body, timeout=self.timeout)
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        return resp.json()["hits"]["hits"]
+
     def distinct_values(self, index: str, field: str) -> set[str]:
         """All distinct values of a keyword field, via composite aggregation pages."""
         out: set[str] = set()

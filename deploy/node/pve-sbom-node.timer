@@ -1,0 +1,10 @@
+[Unit]
+Description=pve-sbom node scan (push) every 12 hours
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=12h
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

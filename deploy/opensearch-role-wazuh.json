@@ -1,5 +1,5 @@
 {
-  "description": "pve-wazuh add-on: read Wazuh 5 agent inventory and vulnerability state. Map the pve-sbom user to this role as well as pve_sbom.",
+  "description": "pve-wazuh add-on: read Wazuh 5 agent inventory and vulnerability state, and the pushed scans of the wazuh-agent scanner. Map the pve-sbom user to this role as well as pve_sbom.",
   "cluster_permissions": [],
   "index_permissions": [
     {
@@ -7,9 +7,12 @@
         "wazuh-states-inventory-system*",
         "wazuh-states-inventory-networks*",
         "wazuh-states-inventory-packages*",
-        "wazuh-states-vulnerabilities*"
+        "wazuh-states-vulnerabilities*",
+        "wazuh-events-v5-pvesbom*"
       ],
-      "allowed_actions": ["read"]
+      "allowed_actions": [
+        "read"
+      ]
     }
   ]
 }

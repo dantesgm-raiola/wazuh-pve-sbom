@@ -1,0 +1,13 @@
+{
+  "resource": {
+    "metadata": {
+      "title": "pve-sbom",
+      "author": "pve-sbom",
+      "description": "Proxmox node and guest package inventory pushed by pve-sbom-node (NDJSON, one record per line).",
+      "documentation": "deploy/wazuh/README.md",
+      "references": []
+    },
+    "category": "other",
+    "enabled": true
+  }
+}

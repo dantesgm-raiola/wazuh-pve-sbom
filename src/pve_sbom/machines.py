@@ -34,9 +34,10 @@ def package_docs(ident: dict, inv: Inventory, now: str) -> list[tuple[str, dict]
 
 
 def machine_doc(ident: dict, now: str, inv: Inventory | None = None, error: str | None = None,
-                status: str | None = None) -> dict:
-    """Partial doc on failure (no inventory): package_count etc. from the last good run stay."""
-    doc = {**ident, "status": status, "collect_error": error, "last_checked": now}
+                status: str | None = None, collected_at: str | None = None) -> dict:
+    """Partial doc on failure (no inventory): package_count etc. from the last good run stay.
+    `collected_at` is when the machine was read; it differs from `now` (the run) for pushed scans."""
+    doc = {**ident, "status": status, "collect_error": error, "last_checked": now, "collected_at": collected_at or now}
     if inv is not None:
         doc.update({"os_id": inv.os_id, "os_version": inv.os_version, "os_ecosystem": inv.ecosystem,
                     "package_manager": inv.manager, "package_count": len(inv.packages)})

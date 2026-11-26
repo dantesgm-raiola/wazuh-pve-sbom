@@ -12,7 +12,8 @@ import yaml
 
 DEFAULT_PATH = "config.yml"
 CORE_SECTIONS = ("proxmox", "nvd", "enrich")
-BUILTIN_HOST_PACKAGE_MODES = ("ssh", "off")
+BUILTIN_SCANNERS = ("ssh",)
+BUILTIN_HOST_PACKAGE_MODES = ("scan", "off")
 
 DEFAULT_NVD_PRODUCTS = [
     {"label": "proxmox-virtual-environment", "part": "a", "vendor": "proxmox", "product": "virtual_environment"},
@@ -37,13 +38,20 @@ def section(cfg: dict, name: str) -> dict:
     return cfg.get(name) or {}
 
 
+def scanner_name(cfg: dict) -> str:
+    """How nodes are read: `ssh` (default) or a scanner provided by an extension."""
+    return section(cfg, "proxmox").get("scanner", "ssh")
+
+
 def host_package_mode(cfg: dict) -> str:
-    return section(cfg, "proxmox").get("host_packages", "ssh")
+    """Where the nodes' own packages come from: `scan` (the scanner, default), `off`, or a source
+    provided by an extension."""
+    return section(cfg, "proxmox").get("host_packages", "scan")
 
 
 def validate(cfg: dict, exts=()) -> None:
     """`exts`: the enabled extensions (pve_sbom.extensions.enabled). They validate their own
-    sections and may add node sources and host package modes."""
+    sections and may add scanners, node sources and host package modes."""
     proxmox = section(cfg, "proxmox")
     for i, node in enumerate(proxmox.get("nodes") or []):
         if not isinstance(node, dict) or not node.get("host"):
@@ -53,11 +61,17 @@ def validate(cfg: dict, exts=()) -> None:
         if ext.validate:
             ext.validate(cfg)
 
+    scanners = [*BUILTIN_SCANNERS, *(s for ext in exts for s in ext.scanners)]
+    scanner = scanner_name(cfg)
+    if scanner not in scanners:
+        raise ConfigError(f"proxmox.scanner: {scanner!r} is not available, choose from {', '.join(scanners)} "
+                          "(other scanners come from extensions, enabled in their own config section)")
+
     modes = [*BUILTIN_HOST_PACKAGE_MODES, *(m for ext in exts for m in ext.host_package_sources)]
     mode = host_package_mode(cfg)
     if mode not in modes:
         raise ConfigError(f"proxmox.host_packages: {mode!r} is not available, choose from {', '.join(modes)} "
                           "(other modes come from extensions, enabled in their own config section)")
 
-    if not proxmox.get("nodes") and not any(ext.node_sources for ext in exts):
+    if scanner == "ssh" and not proxmox.get("nodes") and not any(ext.node_sources for ext in exts):
         raise ConfigError("no nodes to scan: set proxmox.nodes, or enable an extension that discovers nodes")

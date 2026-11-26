@@ -6,7 +6,9 @@ from pve_sbom import cli, extensions
 from pve_sbom.config import ConfigError, validate
 from pve_sbom.context import Context
 from pve_sbom.extensions import Extension, HostPackageSource
-from pve_sbom.ssh import Node
+from pve_sbom.scanners import Scanner
+from pve_sbom.scanners.report import NodeReport
+from pve_sbom.scanners.ssh.nodes import Node
 
 
 def _fake_run(ctx):
@@ -22,7 +24,14 @@ def _needs_key(cfg):
         raise ConfigError("fake.key missing")
 
 
+def _fake_scan(ctx):
+    return [NodeReport(name="pushed1", cluster="lab", collected_at="2026-01-01T00:00:00+00:00", pve_version="9.1.9",
+                       guests=[])]
+
+
+FAKE_SCANNER = Scanner("fake-push", _fake_scan)
 FAKE = Extension(name="fake", validate=_needs_key, node_sources=(_discovered,),
+                 scanners={"fake-push": FAKE_SCANNER},
                  host_package_sources={"fake": HostPackageSource("fake_hosts", "Node Packages (Fake)", _fake_run)})
 
 
@@ -51,6 +60,9 @@ def installed(monkeypatch):
     ({"proxmox": {"nodes": [{"host": "a"}], "host_packages": "off"}}, True),
     ({"proxmox": {"nodes": [{"host": "a"}], "host_packages": "fake"}}, False),   # no extension provides it
     ({"proxmox": {"host_packages": "bogus", "nodes": [{"host": "a"}]}}, False),
+    ({"proxmox": {"host_packages": "ssh", "nodes": [{"host": "a"}]}}, False),     # renamed to `scan`
+    ({"proxmox": {"nodes": [{"host": "a"}], "scanner": "ssh"}}, True),
+    ({"proxmox": {"nodes": [{"host": "a"}], "scanner": "fake-push"}}, False),     # no extension provides it
 ])
 def test_core_validation(cfg, ok):
     if ok:
@@ -62,6 +74,8 @@ def test_core_validation(cfg, ok):
 
 def test_extension_adds_modes_node_sources_and_validation():
     validate({"proxmox": {"host_packages": "fake"}, "fake": {"enabled": True, "key": 1}}, [FAKE])
+    # a non-ssh scanner finds its own nodes: no proxmox.nodes needed
+    validate({"proxmox": {"scanner": "fake-push"}, "fake": {"enabled": True, "key": 1}}, [FAKE])
     with pytest.raises(ConfigError, match="fake.key"):
         validate({"proxmox": {}, "fake": {"enabled": True}}, [FAKE])
 
@@ -85,12 +99,26 @@ def test_entry_point_must_be_an_extension(installed):
         extensions.enabled({"fake": {"enabled": True}})
 
 
-def test_cli_wires_extension_into_hosts_slot_and_nodes(monkeypatch):
-    cfg = {"proxmox": {"host_packages": "fake", "discover_cluster": False}, "fake": {"enabled": True, "key": 1}}
-    assert cli.collectors(cfg, [FAKE])["hosts"] is _fake_run
-    assert cli.collectors({"proxmox": {}}, [])["hosts"] is cli.hosts.run
-    assert cli.collectors({"proxmox": {"host_packages": "off"}}, [])["hosts"] is None
+def test_cli_wires_scanner_and_host_package_source(monkeypatch):
+    store = FakeStore()
+    monkeypatch.setattr(cli.Store, "from_env", classmethod(lambda cls, dry_run=False: store))
+    monkeypatch.setattr(cli.SSH, "from_env", classmethod(lambda cls: FakeSSH({})))
 
+    cfg = {"proxmox": {"scanner": "fake-push", "host_packages": "fake"}, "fake": {"enabled": True, "key": 1}}
+    table = cli.collectors(cfg, [FAKE])
+    assert table["host_packages"] is _fake_run
+    table["inventory"](cli.make_context(cfg, [FAKE], dry_run=True))   # runs the extension's scanner
+    assert store.upserts[cli.inventory.indices.INVENTORY][0][1]["host"] == "pushed1"
+    assert "hosts" not in store.status   # host_packages: fake -> the inventory doesn't write node packages
+    assert cli.host_tile(cfg, [FAKE]) == ("fake_hosts", "Node Packages (Fake)")
+
+    assert cli.collectors({"proxmox": {}}, [])["host_packages"] is None
+    assert cli.host_tile({"proxmox": {}}, []) == cli.SCAN_HOST_TILE
+    assert cli.scanners([FAKE]).keys() == {"ssh", "fake-push"}
+
+
+def test_node_sources_feed_the_ssh_scanner(monkeypatch):
+    cfg = {"proxmox": {"discover_cluster": False}, "fake": {"enabled": True, "key": 1}}
     monkeypatch.setattr(cli.Store, "from_env", classmethod(lambda cls, dry_run=False: FakeStore()))
     monkeypatch.setattr(cli.SSH, "from_env", classmethod(lambda cls: FakeSSH({})))
     ctx = cli.make_context(cfg, [FAKE], dry_run=True)

@@ -47,6 +47,10 @@ class FakeSSH:
     def __init__(self, responses: dict):
         self.responses = responses
         self.calls: list[tuple[str, str]] = []
+        self.closed = False
+
+    def close(self):
+        self.closed = True
 
     def run(self, node, command, timeout=None):
         self.calls.append((node.host, command))
@@ -55,5 +59,5 @@ class FakeSSH:
                 if isinstance(out, Exception):
                     raise out
                 return out
-        from pve_sbom.ssh import SSHError
+        from pve_sbom.scanners.ssh.transport import SSHError
         raise SSHError(f"{node.host}: no fake response for {command[:60]!r}")

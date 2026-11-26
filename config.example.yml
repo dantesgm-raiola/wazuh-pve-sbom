@@ -2,6 +2,13 @@
 # No secrets here: OpenSearch and SSH credentials come from the environment (see .env.example).
 
 proxmox:
+  # How the nodes are read (docs/decisions/0001-ssh-default-scanner.md):
+  #   ssh          - pve-sbom connects to each node over SSH and reads it on the spot (default)
+  #   wazuh-agent  - each node scans itself on a timer and pushes the result through its Wazuh
+  #                  agent; needs `wazuh:` below and the setup in deploy/wazuh/README.md
+  scanner: ssh
+
+  # --- ssh scanner ---------------------------------------------------------------------------
   # Nodes to scan. With discover_cluster on, one node per cluster is enough.
   nodes:
     - host: pve1.example.com          # address ssh connects to
@@ -15,14 +22,19 @@ proxmox:
   # from (ssh ProxyCommand). Set false if those IPs are directly reachable.
   jump_through_seed: true
 
-  # Where the nodes' own OS packages come from:
-  #   ssh   - collected over SSH like the guests and matched against OSV (default)
-  #   off   - don't inventory node packages
-  # Extensions can add modes, e.g. `wazuh` (pve_wazuh, needs `wazuh.enabled: true` below).
-  host_packages: ssh
+  # Nodes scanned at the same time (guests within a node are always one at a time).
+  parallel_nodes: 4
 
   # Seconds a single guest gets to list its packages (qm guest exec / pct exec).
   guest_exec_timeout: 60
+
+  # --- any scanner -----------------------------------------------------------------------------
+  # Where the nodes' own OS packages come from:
+  #   scan  - read by the scanner, like the guests, and matched against OSV (default)
+  #   off   - don't inventory node packages
+  # Extensions can add modes, e.g. `wazuh` (pve_wazuh, needs `wazuh.enabled: true` below):
+  # Wazuh's own node inventory and findings instead.
+  host_packages: scan
 
 # CVEs for the Proxmox VE platform itself, from NVD. `label` must stay
 # "proxmox-virtual-environment" for the platform version to be matched.
@@ -46,3 +58,6 @@ wazuh:
   enabled: false
   agent_group: proxmox                # every agent in this group is scanned as a Proxmox node
   management_interface: vmbr0         # the agent's IPv4 on this interface is used to SSH in
+  agent_scan:                         # only for proxmox.scanner: wazuh-agent
+    index: wazuh-events-v5-pvesbom    # where the manager's output writes the pushed runs
+    max_age_hours: 26                 # a node with no complete run newer than this has failed

@@ -37,20 +37,48 @@ The repository holds three Python packages, installed together:
 
 | Package | What it does | Needs |
 |---|---|---|
-| `pve_sbom` | The Proxmox tools: node discovery from config and the Proxmox cluster, collection over SSH, storage and matching in OpenSearch, SBOM, dashboards, the `pve-sbom` command | Proxmox nodes + OpenSearch |
+| `pve_sbom` | The Proxmox tools: scanners (`scanners/ssh`, the default, and the node side of `scanners/push`), storage and matching in OpenSearch, SBOM, dashboards, the `pve-sbom` command | Proxmox nodes + OpenSearch |
 | `int_sources` | Vulnerability intelligence: fetches and interprets NVD, OSV, CISA KEV and FIRST EPSS, plus distro version comparison. No Proxmox or OpenSearch code, so it can be reused elsewhere | Outbound HTTPS |
-| `pve_wazuh` | Optional Wazuh add-on: node discovery from a Wazuh agent group; mirror of Wazuh's node package inventory and findings (`host_packages: wazuh`) | Wazuh 5.x indexer |
+| `pve_wazuh` | Optional Wazuh add-on: node discovery from a Wazuh agent group; mirror of Wazuh's node package inventory and findings (`host_packages: wazuh`); the `wazuh-agent` scanner (`agent_scanner/`) | Wazuh 5.x indexer |
 
 Dependencies only point one way: `pve_wazuh` → `pve_sbom` → `int_sources`. `pve_sbom` contains
 no Wazuh code; add-ons plug into it through extension hooks (see [Development](#development))
 and are imported only when their config section has `enabled: true`.
 
+## Scanners: SSH (default) or the Wazuh agent
+
+A scanner is how pve-sbom reads the nodes. You choose it with `proxmox.scanner`:
+
+| | `ssh` (default) | `wazuh-agent` (optional, `pve_wazuh`) |
+|---|---|---|
+| How | pve-sbom connects to each node over SSH and reads it on the spot | each node scans itself on a timer; its Wazuh agent ships the result; pve-sbom reads it from the indexer |
+| Installed on nodes | nothing | a one-file runner + systemd timer, and the Wazuh agent |
+| Access needed | root SSH into the nodes | none into the nodes; a decoder, output and data stream on Wazuh |
+| Freshness | when the inventory stage runs | as old as the node's last timer run |
+| Failure details | immediate, per guest | after the fact: a run is used only when it arrived complete |
+| Depends on Wazuh being up | no | yes |
+
+Both run the same collection code (`pve_sbom.scanners.collect`): the same commands on the node,
+the same parsing, the same documents. Only the transport differs. Guest problems such as a VM
+without `qemu-guest-agent` look the same with either scanner.
+
+**SSH is the default because it was measured working on a real 7-node cluster with nothing
+installed, gives results on demand with exact per-guest errors, and doesn't depend on another
+system being up.** The agent method only changes how results travel, at the cost of a node
+runner, a custom decoder, chunked lines and an after-the-fact completeness check. It is worth it
+only when inbound root SSH to the hypervisors is not allowed. The full reasoning and the
+measurements are in
+[`docs/decisions/0001-ssh-default-scanner.md`](docs/decisions/0001-ssh-default-scanner.md). Agent
+setup: [`deploy/wazuh/README.md`](deploy/wazuh/README.md).
+
+To reduce what the SSH key can do, see the forced-command option in the decision record.
+
 ## Requirements
 
 - Python 3.10+ and the `ssh` client on the machine running pve-sbom
-- SSH as `root` to the Proxmox nodes with a key (`qm`/`pct` need root). On a Proxmox
-  cluster root's `authorized_keys` is shared by all nodes, so adding the key on one node is
-  enough. Use a dedicated key for pve-sbom.
+- For the `ssh` scanner (default): SSH as `root` to the Proxmox nodes with a key (`qm`/`pct`
+  need root). On a Proxmox cluster root's `authorized_keys` is shared by all nodes, so adding
+  the key on one node is enough. Use a dedicated key for pve-sbom.
 - OpenSearch 2.x or later (Wazuh's indexer works too) and, for the dashboards, OpenSearch
   Dashboards
 - Outbound HTTPS to `api.osv.dev`, `services.nvd.nist.gov`, `www.cisa.gov` and
@@ -93,7 +121,7 @@ python3 -m venv /opt/pve-sbom/venv
 
 ```bash
 pve-sbom run --stage all                  # catalog -> inventory -> correlate -> sbom
-pve-sbom run --stage inventory --only guests
+pve-sbom run --stage inventory --only inventory    # scan + write, without the host-package add-on
 ```
 
 For scheduled runs, install the units in [`deploy/systemd/`](deploy/systemd/). They expect a
@@ -173,16 +201,16 @@ proxmox:
 Agents are read from `wazuh-states-inventory-system`. Their addresses come from
 `wazuh-states-inventory-networks`, on the indexer, so no Wazuh API credential is needed. With
 `host_packages: wazuh`, node findings come from Wazuh's scanner (`source: wazuh-native`) and
-pve-sbom only adds the guests. The mirror runs in place of SSH collection, as the inventory
-stage's `hosts` collector (`--only hosts`), so node findings are never doubled. Its health shows
-as `wazuh_mirror` in `pve-sbom-status` and on the dashboards.
+pve-sbom only adds the guests. The mirror runs right after the inventory collector, which then
+doesn't write node packages itself, so node findings are never doubled. Its health shows as
+`wazuh_mirror` in `pve-sbom-status` and on the dashboards. It works with either scanner.
 
 The OpenSearch user needs the extra read role in
 [`deploy/opensearch-role-wazuh.json`](deploy/opensearch-role-wazuh.json).
 
-Guests are still collected over SSH in this mode. Whether the Wazuh 5 agent could replace SSH
-(short answer: only as a scheduled push, not on demand) is researched in
-[`docs/wazuh5-agent-collection.md`](docs/wazuh5-agent-collection.md).
+The add-on also provides the `wazuh-agent` scanner (see [Scanners](#scanners-ssh-default-or-the-wazuh-agent)
+and [`deploy/wazuh/README.md`](deploy/wazuh/README.md)). The research behind it, including the
+Wazuh 5.0 lab tests, is in [`docs/wazuh5-agent-collection.md`](docs/wazuh5-agent-collection.md).
 
 ## Limitations
 
@@ -226,10 +254,29 @@ after the config.yml section that enables it, and resolving to a `pve_sbom.exten
 myaddon = "my_addon:extension"
 ```
 
-An `Extension` can validate its own config section, add node sources (functions returning
-`Node`s, merged with `proxmox.nodes` before cluster discovery), and provide host package sources
-(modes for `proxmox.host_packages` whose collector takes the `hosts` slot and whose health tile
-replaces the SSH one). `pve_wazuh` is the worked example.
+An `Extension` can:
+- validate its own config section,
+- provide scanners (values for `proxmox.scanner`; a scanner returns one `NodeReport` per node,
+  and `pve_sbom.inventory` writes them),
+- add node sources for the ssh scanner (functions returning `Node`s, merged with `proxmox.nodes`
+  before cluster discovery),
+- provide host package sources (values for `proxmox.host_packages`, run after the inventory, with
+  their own dashboard health tile).
+
+`pve_wazuh` is the worked example of all four.
+
+### Code layout of the scanners
+
+```
+pve_sbom/scanners/
+  report.py      NodeReport / GuestReport: what a scan found on one node
+  collect.py     the collection: pveversion, node packages, guest list, pct/qm exec (stdlib only)
+  ssh/           scanner "ssh": node discovery, multiplexed ssh transport
+  push/          node side of push scanners: node.py (runner) + records.py (line format, assemble)
+pve_sbom/inventory.py           NodeReports -> documents, pruning (the same for every scanner)
+pve_wazuh/agent_scanner/        scanner "wazuh-agent": reads pushed runs back from the indexer
+tools/build_node_runner.py      builds the one-file node runner (dist/pve-sbom-node.pyz)
+```
 
 ## License
 

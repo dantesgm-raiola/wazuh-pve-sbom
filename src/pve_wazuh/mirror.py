@@ -3,8 +3,8 @@ inventory and vulnerability findings for the Proxmox nodes into pve-sbom's indic
 guest data appear together. Nothing is re-collected or re-matched: Wazuh's scanner already did
 the matching for agent hosts.
 
-Runs in the `hosts` slot of the inventory stage instead of pve-sbom's SSH collector, and writes
-the same asset ids (machines.host_asset_id). Host package docs get no `os_ecosystem`, so
+Runs right after the inventory collector, instead of the nodes' packages coming from the scanner
+(host_packages: scan), and writes the same asset ids (machines.host_asset_id). Host package docs get no `os_ecosystem`, so
 correlate_packages skips them (no double matching).
 """
 import logging
@@ -24,7 +24,9 @@ VULNERABILITIES_INDEX = "wazuh-states-vulnerabilities"
 def run(ctx) -> None:
     store, now = ctx.store, ctx.started
     group = section(ctx.cfg, "wazuh")["agent_group"]
-    cluster_of = {n.name: n.cluster for n in ctx.nodes() if n.name}
+    # cluster names from this run's platform docs (written by the inventory collector just before),
+    # so the mirror works with any scanner, including ones that never connect to the nodes
+    cluster_of = {d["host"]: d.get("cluster") for d in store.search_all(indices.INVENTORY, {"match_all": {}})}
 
     pkg_docs, machine_docs, match_docs, assets = [], [], [], []
     for agent in agents_in_group(store, group):

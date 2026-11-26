@@ -16,23 +16,26 @@ import sys
 from typing import Callable
 
 from pve_sbom import config as config_mod
-from pve_sbom import (correlate_packages, correlate_platform, dashboards, enrich, extensions, guests, hosts,
-                      nvd_catalog, platform, sbom)
+from pve_sbom import (correlate_packages, correlate_platform, dashboards, enrich, extensions, inventory,
+                      nvd_catalog, sbom)
 from pve_sbom.context import Context
 from pve_sbom.extensions import Extension, HostPackageSource
 from pve_sbom.opensearch import Store
-from pve_sbom.ssh import SSH
+from pve_sbom.scanners import Scanner
+from pve_sbom.scanners import ssh as ssh_scanner
+from pve_sbom.scanners.ssh.transport import SSH
 
 log = logging.getLogger("pve_sbom")
 
 STAGES = {
     "catalog": ["nvd"],
-    "inventory": ["platform", "hosts", "guests"],
+    "inventory": ["inventory", "host_packages"],
     "correlate": ["correlate_platform", "correlate_packages", "enrich"],
     "sbom": ["sbom"],
 }
 
-SSH_HOST_PACKAGES = HostPackageSource("hosts", "Node Packages (SSH)", hosts.run)
+# health tile for the nodes' packages when they come from the scanner (host_packages: scan)
+SCAN_HOST_TILE = ("hosts", "Node Packages")
 
 
 def load(path: str | None) -> tuple[dict, list[Extension]]:
@@ -43,19 +46,34 @@ def load(path: str | None) -> tuple[dict, list[Extension]]:
     return cfg, exts
 
 
-def host_package_sources(exts: list[Extension]) -> dict[str, HostPackageSource | None]:
-    sources: dict[str, HostPackageSource | None] = {"ssh": SSH_HOST_PACKAGES, "off": None}
+def scanners(exts: list[Extension]) -> dict[str, Scanner]:
+    found = {ssh_scanner.NAME: ssh_scanner.SCANNER}
     for ext in exts:
-        sources.update(ext.host_package_sources)
-    return sources
+        found.update(ext.scanners)
+    return found
+
+
+def host_package_sources(exts: list[Extension]) -> dict[str, HostPackageSource]:
+    found: dict[str, HostPackageSource] = {}
+    for ext in exts:
+        found.update(ext.host_package_sources)
+    return found
+
+
+def host_tile(cfg: dict, exts: list[Extension]) -> tuple[str, str]:
+    source = host_package_sources(exts).get(config_mod.host_package_mode(cfg))
+    return (source.status_name, source.title) if source else SCAN_HOST_TILE
 
 
 def collectors(cfg: dict, exts: list[Extension]) -> dict[str, Callable | None]:
     """name -> run(ctx), or None when disabled by config."""
-    host_source = host_package_sources(exts)[config_mod.host_package_mode(cfg)]
+    scanner = scanners(exts)[config_mod.scanner_name(cfg)]
+    mode = config_mod.host_package_mode(cfg)
+    host_source = host_package_sources(exts).get(mode)
     return {
-        "nvd": nvd_catalog.run, "platform": platform.run, "guests": guests.run,
-        "hosts": host_source.run if host_source else None,
+        "nvd": nvd_catalog.run,
+        "inventory": lambda ctx: inventory.run(ctx, scanner, write_host_packages=mode == "scan"),
+        "host_packages": host_source.run if host_source else None,
         "correlate_platform": correlate_platform.run, "correlate_packages": correlate_packages.run,
         "enrich": enrich.run if config_mod.section(cfg, "enrich").get("enabled", True) else None,
         "sbom": sbom.run,
@@ -73,6 +91,13 @@ def cmd_run(args) -> int:
     cfg, exts = load(args.config)
     ctx = make_context(cfg, exts, args.dry_run)
     table = collectors(cfg, exts)
+    try:
+        return _run_collectors(args, ctx, table)
+    finally:
+        ctx.ssh.close()
+
+
+def _run_collectors(args, ctx: Context, table: dict) -> int:
     names = [n for stage in (STAGES if args.stage == "all" else [args.stage]) for n in STAGES[stage]]
     if args.only:
         if args.only not in names:
@@ -97,22 +122,27 @@ def cmd_run(args) -> int:
 
 def cmd_nodes(args) -> int:
     cfg, exts = load(args.config)
+    if config_mod.scanner_name(cfg) != ssh_scanner.NAME:
+        log.warning("proxmox.scanner is %r: these are the nodes the ssh scanner would use, not the ones it reads",
+                    config_mod.scanner_name(cfg))
     ctx = make_context(cfg, exts, dry_run=True)
-    for n in ctx.nodes():
-        via = f" via {n.jump}" if n.jump else ""
-        print(f"{n.label}\t{n.host}{via}\tcluster={n.cluster or '-'}")
+    try:
+        for n in ctx.nodes():
+            via = f" via {n.jump}" if n.jump else ""
+            print(f"{n.label}\t{n.host}{via}\tcluster={n.cluster or '-'}")
+    finally:
+        ctx.ssh.close()
     return 0
 
 
 def cmd_dashboards(args) -> int:
-    """The node health tile follows proxmox.host_packages; without a config file, SSH."""
+    """The node health tile follows proxmox.host_packages; without a config file, the scanner's."""
     try:
         cfg, exts = load(args.config)
-        source = host_package_sources(exts)[config_mod.host_package_mode(cfg)]
+        tile = host_tile(cfg, exts)
     except FileNotFoundError:
-        source = None
-    source = source or SSH_HOST_PACKAGES
-    sys.stdout.write(dashboards.render(args.format, host_tile=(source.status_name, source.title)))
+        tile = SCAN_HOST_TILE
+    sys.stdout.write(dashboards.render(args.format, host_tile=tile))
     return 0
 
 

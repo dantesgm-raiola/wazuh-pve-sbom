@@ -1,7 +1,7 @@
 from pve_sbom import correlate_packages as cp
 from pve_sbom import dashboards, indices, sbom
 from pve_sbom.correlate_platform import match_inventory
-from pve_sbom.platform import parse_pveversion
+from pve_sbom.scanners.collect import parse_pveversion
 
 import pytest
 

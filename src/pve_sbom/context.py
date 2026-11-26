@@ -3,7 +3,8 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from pve_sbom.opensearch import Store
-from pve_sbom.ssh import SSH, Node
+from pve_sbom.scanners.ssh.nodes import Node
+from pve_sbom.scanners.ssh.transport import SSH
 from pve_sbom.timeutil import now_iso
 
 NodeSource = Callable[["Context"], list[Node]]
@@ -20,8 +21,8 @@ class Context:
     _nodes: list[Node] | None = None
 
     def nodes(self) -> list[Node]:
-        """Resolved once per run and shared by every collector."""
+        """Nodes to connect to (ssh scanner). Resolved once per run, over SSH."""
         if self._nodes is None:
-            from pve_sbom.nodes import resolve_nodes
+            from pve_sbom.scanners.ssh.nodes import resolve_nodes
             self._nodes = resolve_nodes(self)
         return self._nodes

@@ -1,0 +1,14 @@
+# Push node runner, for proxmox.scanner: wazuh-agent (or any other push scanner).
+# Install on every Proxmox node, with the runner at /usr/local/lib/pve-sbom/pve-sbom-node.pyz
+# (tools/build_node_runner.py). Runs as root: pct exec / qm guest exec need it.
+[Unit]
+Description=pve-sbom node scan (push)
+After=pve-cluster.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/pve-sbom/pve-sbom-node.pyz --output /var/lib/pve-sbom/push/inventory.ndjson
+StateDirectory=pve-sbom/push
+StateDirectoryMode=0750
+Nice=10
+IOSchedulingClass=idle

@@ -1,4 +1,5 @@
-"""Node discovery from a Wazuh agent group.
+"""Wazuh agent groups: the node list for the ssh scanner (`nodes`, a node source) and the agent
+list for the wazuh-agent scanner and the mirror (`agents_in_group`).
 
 Agents are listed from `wazuh-states-inventory-system`; each one's address is its first IPv4 on
 `wazuh.management_interface` (default vmbr0, Proxmox's default management bridge) from
@@ -9,7 +10,7 @@ don't resolve from wherever pve-sbom runs. A missing read permission on these in
 import logging
 
 from pve_sbom.config import section
-from pve_sbom.ssh import Node
+from pve_sbom.scanners.ssh.nodes import Node
 
 log = logging.getLogger(__name__)
 SYSTEM_INDEX = "wazuh-states-inventory-system"

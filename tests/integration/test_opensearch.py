@@ -14,11 +14,11 @@ import requests
 
 from conftest import FakeSSH
 from int_sources import epss, kev, osv
-from pve_sbom import (correlate_packages, correlate_platform, enrich, guests, hosts, indices, platform,
-                      sbom)
+from pve_sbom import correlate_packages, correlate_platform, enrich, indices, inventory, sbom
 from pve_sbom.context import Context
 from pve_sbom.opensearch import Store
-from pve_sbom.ssh import Node
+from pve_sbom.scanners import ssh as ssh_scanner
+from pve_sbom.scanners.ssh.nodes import Node
 
 URL = os.environ.get("PVE_SBOM_IT_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="PVE_SBOM_IT_URL not set")
@@ -75,7 +75,8 @@ def test_two_runs_prune_and_keep_first_seen(fixture_text, fake_osv, monkeypatch)
                     (NODE.host, "cat /etc/os-release"): deb,
                     (NODE.host, "pveversion"): "pve-manager/8.2.4/abc (running kernel: 6.8.12-1-pve)"})
     c1 = ctx(ssh1, T1)
-    for mod in (platform, hosts, guests, correlate_packages, sbom):
+    inventory.run(c1, ssh_scanner.SCANNER)
+    for mod in (correlate_packages, sbom):
         mod.run(c1)
 
     vm_match = "proxmox-guest:lab:100|CVE-2099-0001|openssl"
@@ -91,7 +92,8 @@ def test_two_runs_prune_and_keep_first_seen(fixture_text, fake_osv, monkeypatch)
                     (NODE.host, "cat /etc/os-release"): deb,
                     (NODE.host, "pveversion"): "pve-manager/8.2.4/abc"})
     c2 = ctx(ssh2, T2)
-    for mod in (platform, hosts, guests, correlate_packages, sbom):
+    inventory.run(c2, ssh_scanner.SCANNER)
+    for mod in (correlate_packages, sbom):
         mod.run(c2)
 
     assert get(indices.MACHINES, "proxmox-guest:lab:200") is None                       # destroyed guest gone

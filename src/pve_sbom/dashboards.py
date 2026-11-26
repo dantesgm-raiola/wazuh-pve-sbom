@@ -116,10 +116,10 @@ def dashboard(dashboard_id, title, description, panels):
         "references": refs}
 
 
-SSH_HOST_TILE = ("hosts", "Node Packages (SSH)")
+SCAN_HOST_TILE = ("hosts", "Node Packages")
 
 
-def build(host_tile: tuple[str, str] = SSH_HOST_TILE) -> list[dict]:
+def build(host_tile: tuple[str, str] = SCAN_HOST_TILE) -> list[dict]:
     """`host_tile`: (collector, title) of the node-packages health tile. It follows
     proxmox.host_packages, which an extension can point at its own collector."""
     objs = []
@@ -224,7 +224,7 @@ def build(host_tile: tuple[str, str] = SSH_HOST_TILE) -> list[dict]:
     return objs
 
 
-def render(fmt: str = "ndjson", host_tile: tuple[str, str] = SSH_HOST_TILE) -> str:
+def render(fmt: str = "ndjson", host_tile: tuple[str, str] = SCAN_HOST_TILE) -> str:
     objs = build(host_tile)
     if fmt == "bulk":
         return json.dumps(objs, indent=2)
