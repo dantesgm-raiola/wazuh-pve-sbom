@@ -5,8 +5,9 @@ every VM and LXC container running on them. Results go to OpenSearch and come wi
 OpenSearch Dashboards.
 
 - **Nothing to install in the guests.** Containers are read with `pct exec` and VMs with
-  `qm guest exec` (needs `qemu-guest-agent`, which most Proxmox VMs already run), all over SSH
-  to the node.
+  `qm guest exec` (needs `qemu-guest-agent`, which most Proxmox VMs already run), from the node.
+  By default pve-sbom does that over SSH, with nothing installed on the nodes either; optionally
+  the nodes push it through their Wazuh agent.
 - **Matching against [OSV](https://osv.dev)** using each package's *source* package and
   version, which is how Debian, Ubuntu and Alpine publish their advisories.
 - **Proxmox VE platform CVEs** from NVD, matched against each node's `pveversion`.
@@ -73,79 +74,28 @@ setup: [`deploy/wazuh/README.md`](deploy/wazuh/README.md).
 
 To reduce what the SSH key can do, see the forced-command option in the decision record.
 
-## Requirements
-
-- Python 3.10+ and the `ssh` client on the machine running pve-sbom
-- For the `ssh` scanner (default): SSH as `root` to the Proxmox nodes with a key (`qm`/`pct`
-  need root). On a Proxmox cluster root's `authorized_keys` is shared by all nodes, so adding
-  the key on one node is enough. Use a dedicated key for pve-sbom.
-- OpenSearch 2.x or later (Wazuh's indexer works too) and, for the dashboards, OpenSearch
-  Dashboards
-- Outbound HTTPS to `api.osv.dev`, `services.nvd.nist.gov`, `www.cisa.gov` and
-  `epss.empiricalsecurity.com`
-
-## Install
+## Quick start
 
 ```bash
-python3 -m venv /opt/pve-sbom/venv
-/opt/pve-sbom/venv/bin/pip install git+https://github.com/<owner>/pve-sbom
-# or, from a checkout: pip install .
+python3 -m venv .venv && .venv/bin/pip install git+https://github.com/<owner>/pve-sbom
+cp config.example.yml config.yml        # list one node per cluster
+cp .env.example pve-sbom.env            # OpenSearch URL + credentials, SSH key
+set -a; . ./pve-sbom.env; set +a
+
+.venv/bin/pve-sbom nodes                         # which nodes will be scanned
+.venv/bin/pve-sbom run --stage inventory --dry-run   # scan, write nothing
+.venv/bin/pve-sbom run --stage all               # catalog -> inventory -> correlate -> sbom
+.venv/bin/pve-sbom dashboards > dashboards.ndjson    # import in OpenSearch Dashboards
 ```
 
-## Configure
-
-1. **OpenSearch role and user.** Create a role from
-   [`deploy/opensearch-role.json`](deploy/opensearch-role.json) and map a dedicated user to it.
-   For the Wazuh add-on, also create a role from
-   [`deploy/opensearch-role-wazuh.json`](deploy/opensearch-role-wazuh.json) and map the same user.
-   ```bash
-   curl -u admin -X PUT https://opensearch:9200/_plugins/_security/api/roles/pve_sbom \
-     -H 'Content-Type: application/json' -d @deploy/opensearch-role.json
-   curl -u admin -X PUT https://opensearch:9200/_plugins/_security/api/internalusers/pve_sbom \
-     -H 'Content-Type: application/json' -d '{"password": "<password>"}'
-   curl -u admin -X PUT https://opensearch:9200/_plugins/_security/api/rolesmapping/pve_sbom \
-     -H 'Content-Type: application/json' -d '{"users": ["pve_sbom"]}'
-   ```
-2. **Environment.** Copy [`.env.example`](.env.example) to `/etc/pve-sbom/pve-sbom.env`
-   (mode 600) and fill in the OpenSearch URL and credentials and the SSH key. TLS verification is
-   on by default. Set `PVE_SBOM_OPENSEARCH_CA_CERT` for a private CA.
-3. **What to scan.** Copy [`config.example.yml`](config.example.yml) to
-   `/etc/pve-sbom/config.yml` and list at least one node per cluster.
-4. **Check it.**
-   ```bash
-   pve-sbom nodes                                  # which nodes will be scanned, and how
-   pve-sbom run --stage inventory --dry-run        # collect, but write nothing
-   ```
-
-## Run
-
-```bash
-pve-sbom run --stage all                  # catalog -> inventory -> correlate -> sbom
-pve-sbom run --stage inventory --only inventory    # scan + write, without the host-package add-on
-```
-
-For scheduled runs, install the units in [`deploy/systemd/`](deploy/systemd/). They expect a
-`pve-sbom` system user, the venv in `/opt/pve-sbom/venv` and the files in `/etc/pve-sbom/`.
-
-```bash
-cp deploy/systemd/* /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now pve-sbom@catalog.timer pve-sbom@inventory.timer \
-  pve-sbom@correlate.timer pve-sbom@sbom.timer
-```
-
-Defaults: catalog every 6 h, inventory every 12 h, correlate and sbom hourly. A stage keeps
-going when one collector fails, records the failure in `pve-sbom-status`, and exits non-zero.
+You need Python 3.10+, root SSH from this host to one node per cluster, and an OpenSearch user
+that can write `pve-sbom-*`. For a real installation (service user, OpenSearch role, a restricted
+SSH key, systemd timers, Wazuh, troubleshooting, what to expect on a real cluster), follow
+**[DEPLOY.md](DEPLOY.md)**.
 
 ## Dashboards
 
-```bash
-pve-sbom dashboards --format ndjson > pve-sbom-dashboards.ndjson
-```
-
-Import the file in OpenSearch Dashboards under *Dashboards Management → Saved objects →
-Import*. Alternatively, `--format bulk` produces a payload for
-`POST /api/saved_objects/_bulk_create?overwrite=true`.
+`pve-sbom dashboards` generates them; import steps are in [DEPLOY.md](DEPLOY.md#8-dashboards).
 
 | Dashboard | Shows |
 |---|---|
@@ -189,28 +139,20 @@ produced is deleted on the next complete correlation run.
 
 ## Wazuh add-on
 
-```yaml
-wazuh:
-  enabled: true
-  agent_group: proxmox          # scan every agent in this group
-  management_interface: vmbr0   # SSH to the agent's IPv4 on this interface
-proxmox:
-  host_packages: wazuh          # optional: reuse Wazuh's node inventory + findings
-```
+Optional, off unless `wazuh.enabled: true`. It reads Wazuh 5 indices on the indexer, never the
+Wazuh server API, and offers three independent features:
 
-Agents are read from `wazuh-states-inventory-system`. Their addresses come from
-`wazuh-states-inventory-networks`, on the indexer, so no Wazuh API credential is needed. With
-`host_packages: wazuh`, node findings come from Wazuh's scanner (`source: wazuh-native`) and
-pve-sbom only adds the guests. The mirror runs right after the inventory collector, which then
-doesn't write node packages itself, so node findings are never doubled. Its health shows as
-`wazuh_mirror` in `pve-sbom-status` and on the dashboards. It works with either scanner.
+- **Node discovery:** every agent in a Wazuh agent group is scanned as a Proxmox node, at its
+  IPv4 on a given interface (`wazuh-states-inventory-system` / `-networks`).
+- **`host_packages: wazuh`:** the nodes' own packages and findings come from Wazuh's scanner
+  (`source: wazuh-native`) instead of being scanned again. It runs right after the inventory,
+  which then doesn't write node packages, so node findings are never doubled. Its health shows
+  as `wazuh_mirror`.
+- **`scanner: wazuh-agent`:** the push scanner (see [Scanners](#scanners-ssh-default-or-the-wazuh-agent)).
 
-The OpenSearch user needs the extra read role in
-[`deploy/opensearch-role-wazuh.json`](deploy/opensearch-role-wazuh.json).
-
-The add-on also provides the `wazuh-agent` scanner (see [Scanners](#scanners-ssh-default-or-the-wazuh-agent)
-and [`deploy/wazuh/README.md`](deploy/wazuh/README.md)). The research behind it, including the
-Wazuh 5.0 lab tests, is in [`docs/wazuh5-agent-collection.md`](docs/wazuh5-agent-collection.md).
+Setup: [DEPLOY.md](DEPLOY.md#9-optional-wazuh), and for the push scanner
+[`deploy/wazuh/README.md`](deploy/wazuh/README.md). The research behind it, including the Wazuh
+5.0 lab tests, is in [`docs/wazuh5-agent-collection.md`](docs/wazuh5-agent-collection.md).
 
 ## Limitations
 
@@ -225,6 +167,8 @@ Wazuh 5.0 lab tests, is in [`docs/wazuh5-agent-collection.md`](docs/wazuh5-agent
   forum, which has no machine-readable feed.
 - Cluster discovery reaches the other nodes by their corosync addresses through the seed node.
   If that doesn't suit your network, set `discover_cluster: false` and list every node.
+- Guests of one node are read one after another, so a scan takes as long as the busiest node
+  needs to enter all of its guests (minutes on an overloaded node with dozens of guests).
 
 ## Development
 
