@@ -16,6 +16,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -81,7 +82,9 @@ def main(argv: list[str] | None = None) -> int:
     name, cluster = identify()
     report = scan_node(local_run, name, cluster, a.guest_timeout)
     now = dt.datetime.now(dt.timezone.utc)
-    run_id = f"{name}-{now:%Y%m%dT%H%M%S}{now.microsecond // 1000:03d}Z"
+    # random suffix: two runs started in the same millisecond must never share an id, or the
+    # reader would treat their lines as one run
+    run_id = f"{name}-{now:%Y%m%dT%H%M%S}{now.microsecond // 1000:03d}Z-{secrets.token_hex(3)}"
     lines = records.encode(report, run_id, a.chunk_bytes)
     if a.output == "-":
         sys.stdout.write("\n".join(lines) + "\n")
