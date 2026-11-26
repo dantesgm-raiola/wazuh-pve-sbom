@@ -1,0 +1,13 @@
+{
+  "resource": {
+    "metadata": {
+      "title": "pve-sbom",
+      "author": "pve-sbom",
+      "description": "Guest package inventory pushed by pve-sbom-collect on Proxmox nodes (NDJSON, one record per line).",
+      "documentation": "docs/wazuh5-agent-collection.md",
+      "references": []
+    },
+    "category": "other",
+    "enabled": true
+  }
+}

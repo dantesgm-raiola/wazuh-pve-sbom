@@ -1,0 +1,32 @@
+---
+# Posted as the "resource" of POST /_plugins/_content_manager/decoders (see publish.sh).
+# Root decoder of the custom space. It accepts only pve-sbom NDJSON lines and copies a few
+# keys into existing WCS fields so they are searchable without a custom index template:
+#   trace.id       <- run_id   (one run = one trace)
+#   span.id        <- vmid     (one guest within the run)
+#   event.action   <- type     (run_start | guest | pkgs | run_end)
+#   event.sequence <- n        (1-based position of the record in the run)
+# The full record stays in event.original (stored in _source, not indexed).
+name: decoder/pve-sbom/0
+enabled: true
+metadata:
+  title: pve-sbom inventory record
+  description: pve-sbom-collect NDJSON record (run_start, guest, pkgs, run_end)
+  author: pve-sbom
+  references: []
+check:
+  - event.original: "starts_with('{\"pve_sbom\":1,')"
+normalize:
+  - map:
+      - _pv: parse_json($event.original)
+      - event.module: pve-sbom
+      - event.dataset: pve_sbom.inventory
+      - event.kind: state
+  - map:
+      - trace.id: $_pv.run_id
+      - event.action: $_pv.type
+      - event.sequence: $_pv.n
+  - check:
+      - _pv.vmid: exists()
+    map:
+      - span.id: $_pv.vmid

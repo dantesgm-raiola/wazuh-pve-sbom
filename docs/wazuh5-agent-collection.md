@@ -1,10 +1,14 @@
 # Can the Wazuh 5 agent replace SSH for collection?
 
-Status: research note, 2026-11-25. No code has been changed.
+Status: research note, 2026-11-25, updated 2026-11-26 with [lab results](#lab-results-500-rc2)
+from a local Wazuh 5.0.0-rc2 deployment (`poc/wazuh-push/`). The production version of the push
+path is in `deploy/wazuh/`, `src/pve_sbom/scanners/push/` and `src/pve_wazuh/agent_scanner/`.
 
 ## Verdict
 
 **Only partly. The agent can push data on a schedule, but it can't replace on-demand SSH collection.**
+**In the lab the push path worked end to end, but only after fixing three things that fail
+silently with defaults** (see [Lab results](#lab-results-500-rc2)).
 
 - **Not possible: on-demand, request/response.** Wazuh 5 has no supported way for an external tool to
   say "run this on agent X now" and get the output or an exit status back. Active Response is
@@ -18,6 +22,15 @@ Status: research note, 2026-11-25. No code has been changed.
   `wazuh-events-v5-*` data stream. pve-sbom then reads that stream. This needs a custom decoder
   and output in the Wazuh engine, a chunked output format (each event is capped at 64 KB), and a
   run manifest so pve-sbom can tell a complete run from a partial one.
+  - [L] Proven on 5.0.0-rc2: a 6.2 MB run (235 lines of 32 KB) arrived complete, in order and
+    byte-identical, searchable about 35 s after the write.
+  - [L] It is lossy without the manifest. With default settings the agent dropped 66 of 235 lines.
+    A SIGKILL or a stop during a manager outage lost whole runs. A line over 65,279 bytes is
+    dropped and can take the next good line with it. In every case the only trace was a line in
+    an agent or manager log. The manifest check caught all of these.
+  - [L] On a real Proxmox node (a cluster node with 40 guests), the production node runner wrote 29 lines
+    (longest 32,735 bytes) in 29 s. Its reassembled run was identical to an SSH scan of the same
+    node. That test covered the node side only, not delivery through an agent.
 
 **Recommendation.** Keep SSH as the default collector. Build the Wazuh push path only if removing
 inbound root SSH to the hypervisors is a hard requirement. If you do build it, use the design in
@@ -25,13 +38,18 @@ inbound root SSH to the hypervisors is a hard requirement. If you do build it, u
 alternative in [Alternatives](#alternatives): the same node-side script posting straight to
 OpenSearch.
 
-**Release status caveat.** As of 2026-11-25, Wazuh 5.0.0 has not reached general availability. The
-newest tag is `v5.0.0-rc2` (2026-10-30), and documentation.wazuh.com serves 5.0 as `5.0-rc` with
-an "upcoming release that is still under development" banner. Everything below was checked against
+**Release status caveat.** Re-checked 2026-11-26: there is still **no `v5.0.0` tag or release** in
+`wazuh/wazuh`. The newest is `v5.0.0-rc2` (2026-10-30, marked prerelease), and documentation.wazuh.com
+serves 5.0 as `5.0-rc`. The Proxmox nodes in our test cluster run the `wazuh-agent` package `5.0.0-1`.
+That is **not evidence of GA**: pre-release builds carry the plain version too. The rc2 agent image
+used in the lab reports `"version": "5.0.0", "stage": "rc2"` in `/var/ossec/VERSION.json`. Check
+`stage` in that file on a node to know which build it runs. Everything below was checked against
 `v5.0.0-rc2` and can still change before GA. [S1][S2]
 
 How to read the markers: **[V]** = verified against the source cited. **[I]** = inferred, not
-confirmed in a 5.x source. Source IDs (S1, S2, ...) are listed at the end.
+confirmed in a 5.x source. **[L]** = observed in the lab (Wazuh 5.0.0-rc2 containers, see
+[Lab results](#lab-results-500-rc2)), or on a real node where stated. Source IDs (S1, S2, ...) are
+listed at the end.
 
 ---
 
@@ -42,7 +60,7 @@ confirmed in a 5.x source. Source IDs (S1, S2, ...) are listed at the end.
 | **Active Response** | An Indexer Alerting monitor matches an indexed event. Its Active Response notification channel writes a doc to the `wazuh-active-responses` data stream. clusterd turns it into an `active_response` task. The agent picks the task up on its next `POST /control`. | **None.** The script's stdout is used only for the `check_keys` handshake. The task is marked `delivered` when it is handed out, with no ack after it runs. The script can only write its own `active-responses.log`. | n/a | root (execd keeps uid 0). Runs only executables already present in `active-response/bin/`. | Reworked in 5.0. No `<active-response>` or `<command>` in the manager config, and no API endpoint. | [V] S3 S4 S5 S6 S7 S8 |
 | **Command wodle** (`<wodle name="command">`) | Schedule on the agent (`interval`, `time`, `day`, `wday`, `run_on_start`) | One JSON event per run (`process.io.text`, `process.exit_code`). Goes to `POST /stateless`, then the engine, then `wazuh-events-v5-<category>`. It is indexed only if a decoder classifies it, or if indexing of unclassified events is turned on. | **64 KB per event.** Longer output is truncated, and if the event still doesn't fit, only metadata is sent. | root on Linux | Present. Centrally pushed blocks need `wazuh_command.remote_commands=1` on the agent. | [V] S9 S10 S11 S12 S15 S16 S22 |
 | **Logcollector `command` / `full_command`** | `frequency` on the agent | `command`: one event per line. `full_command`: one event for the whole output. Same path as above. | 64 KB per event (`OS_MAXSTR`) | root on Linux | Present. Centrally pushed blocks need `logcollector.remote_commands=1`. | [V] S11 S12 S13 |
-| **Logcollector file (`json`, `syslog`, ...)** | Lines appended to a file | One event per line. Same path as above. | 64 KB per line | n/a (reads a file) | Present. Can be pushed centrally **without** `remote_commands`, because only command entries are gated. | [V] S13 S14 |
+| **Logcollector file (`json`, `syslog`, ...)** | Lines appended to a file | One event per line. Same path as above. | 64 KB per line; [L] exactly 65,279 bytes, longer lines dropped | n/a (reads a file) | Present. Can be pushed centrally **without** `remote_commands`, because only command entries are gated. | [V] S13 S14 |
 | **Stateful inventory sync** (syscollector, FIM, SCA, agent_info) | Built-in module cycles | `POST /stateful` to the Inventory Sync Server, which writes `wazuh-states-*` transactionally. A `200` means flushed to the indexer. | 1 MiB per delta session by default. Larger first syncs are allowed. | root | New in 5.0. Internal only: no public extension point. | [V] S17 S18 S19 S20 S24 |
 | **SCA command checks** | SCA policy scan | Pass/fail per check into `wazuh-states-sca`. No command output. | n/a | root | Present. Remote policies need `sca.remote_commands=1`. | [V] S12 |
 | **Server API task endpoints** | `PUT /agents/{id}/restart`, `/reload`, `/upgrade`, `PUT /agents/scan/vulnerability` | Restart, reload, upgrade, and a vulnerability rescan. No "run command" task. | n/a | n/a | The agent accepts only 4 task types: `active_response`, `agent_restart`, `agent_reload`, `remote_upgrade`. | [V] S5 S7 S8 |
@@ -97,9 +115,12 @@ strict_allow_templates` and follows the Wazuh Common Schema (S21). Relevant fiel
 - `event.original` is a stored, unindexed `keyword`.
 - `package.name` and `package.version` exist. There is **no** field for the source package.
 
-Engine decoders may write only schema fields or temporary `_` fields (S22). [I] So any custom
-pve-sbom fields would have to travel inside `event.original` (or `message`) and be parsed by
-pve-sbom.
+Engine decoders may write only schema fields or temporary `_` fields (S22). [L] So the payload
+travels in `event.original`, which is kept in `_source` but **cannot be queried at all** (a query on
+it fails with "not indexed, and does not have doc_values"). The few keys pve-sbom has to filter on
+are copied by the decoder into existing keyword fields: `run_id` → `trace.id`, record type →
+`event.action`, line number → `event.sequence` (long), guest → `span.id`. No custom mapping is
+needed for that.
 
 ### Q2. Can custom inventory go into a states index?
 
@@ -156,7 +177,7 @@ pve-sbom.
 | Requirement of pve-sbom | Wazuh 5 agent |
 |---|---|
 | Run collection on demand when the `inventory` stage starts | No |
-| Return MBs of output per node | Only as many events of 64 KB or less each, by schedule |
+| Return MBs of output per node | Only as many events of 64 KB or less each, by schedule. [L] 6.2 MB per run worked once the agent batch was raised to 4MB. |
 | Know per node and per guest whether a run succeeded | Only by designing it into the data (manifest), and only after a delay |
 | Store state, not time series | No custom states index. Events are time series, kept under the stream's ISM policy. |
 | `pveversion` | [I] Can be derived from the node's `pve-manager` package in `wazuh-states-inventory-packages`, which pve_wazuh already reads. It can also go into the manifest. |
@@ -166,8 +187,13 @@ pve-sbom.
 
 ## How-to: scheduled push through the Wazuh 5 agent
 
-Use this only if you decide to remove SSH. Steps marked [I] were designed from the 5.0-rc2 sources
-and docs but not tested.
+Use this only if you decide to remove SSH. Steps marked [L] were run in the 5.0.0-rc2 lab; steps
+marked [I] were designed from the sources and docs but not tested. The ready-to-use files are in
+`deploy/wazuh/` (production) and `poc/wazuh-push/` (the lab, with exact steps in its README).
+
+> The lab tested an earlier record format with `"vmid"` on `guest` and `pkgs` records. The
+> production format uses `"target"` (`"host"` or a vmid), and its decoder maps `target` to
+> `span.id`. The results below don't depend on that field.
 
 ### Flow
 
@@ -191,8 +217,16 @@ through Wazuh. It reuses `COLLECT_SCRIPT` and the guest-exec logic that already 
    timeouts and truncation checks as `guests.py`.
 4. Write the records to a temporary file. When the run finishes, append the whole file in one go to
    `/var/lib/pve-sbom/wazuh/inventory.ndjson`, so the file only ever holds complete runs.
-5. Keep each line well under 64 KB (target 32 KB or less). The 64 KB limit includes logcollector's
-   header (S11).
+5. Keep each line well under 64 KB (target 32 KB or less). [L] The hard limit is **65,279 bytes**
+   per line, not counting the newline. A longer line is dropped, not truncated, and can also drop
+   the next good line. See [Lab results](#lab-results-500-rc2).
+6. Write compact JSON with `"pve_sbom":1` as the **first key**. Python's
+   `json.dumps(rec, separators=(",", ":"), ensure_ascii=False)` does this. [L] Logcollector
+   re-serializes every line with cJSON. Compact output from Python round-trips byte for byte, but
+   whitespace, `\/` and number formats (`1.50`, `1e3`) are rewritten. The decoder matches the
+   prefix `{"pve_sbom":1,`, so a record with another first key is silently ignored.
+7. Give every record its 1-based position in the run (`"n"`), so the reader can spot gaps and
+   duplicates.
 
 Record types, one JSON object per line. The `"pve_sbom": 1` key lets the decoder match them.
 
@@ -223,47 +257,121 @@ In the Proxmox group's `agent.conf`, which can be pushed without `remote_command
     <location>/var/lib/pve-sbom/wazuh/inventory.ndjson</location>
     <only-future-events>no</only-future-events>
   </localfile>
+  <agent>
+    <batch>
+      <size>4MB</size>
+      <interval>10s</interval>
+    </batch>
+  </agent>
 </agent_config>
 ```
 
-- [I] Rotate the file only after logcollector has caught up. 5.0 fixed lost lines after in-place
-  truncation (#40706 in S1). A file with no bookmark starts at its end (logcollector configuration
-  doc), so avoid writing a new file per run.
-- [I] Check the agent's `<agent><batch>` limits (1 MB / 10 s by default) and `logcollector.max_lines`
-  against your largest node. About 30 guests × 3000 packages × 80 bytes is roughly 7 MB, which is
-  about 230 lines of 32 KB per run.
+- [L] Pushed through the Server API (`PUT /groups/proxmox/configuration`) with
+  `remote_commands` left at 0. The agent picked it up about 60 s after joining the group.
+- [L] **The batch size is required.** The agent drops events, newest first, once its in-memory
+  accumulator holds more than 4 × `<batch><size>` (4 MB by default). Logcollector reads a whole run
+  in one pass, so the default lost 66 of 235 lines of a 6.2 MB run. The only trace is
+  `Agent buffer is full: Events may be lost.` in the agent log. 4MB gives a 16 MB cap. Keep it at
+  or below the manager's `remoted.auth_max_body_size` (5 MiB). The ×4 multiplier itself can't be
+  configured in rc2.
+- [L] **A pushed `<batch>` takes effect only after a full agent restart**
+  (`wazuh-control restart` or `systemctl restart wazuh-agent`). The automatic reload that follows
+  an `agent.conf` change kept the old size: the agent's config report still showed `1048576`, and
+  the next run lost the same 66 lines. Restart each node's agent once after rolling this out.
+  `deploy/wazuh/README.md` does not say this yet.
+- [L] Rotation: renaming the file and starting a new one worked. The new file was found and read
+  from the start (`Runtime-discovered files will be read from beginning`), and its run arrived
+  complete 23 s after the write. Appending every run to one file also works (see Lab results).
 
 ### Step 3. Server configuration
 
-1. **Decoder.** Add a custom-space integration and decoder that matches the events. In 5.0, content
-   is managed in the indexer and pulled by the engine's CMSync; there are no files on the manager
-   (S22). Match on `event.original` containing `"pve_sbom":1`. Set `wazuh.integration.category` to
-   a dedicated value and fill the WCS fields you want to search on, such as `event.module` and
-   `event.kind`. The payload stays in `event.original`.
-2. **Output.** Add an output under `/etc/wazuh-manager/outputs/custom/` with
-   `wazuh-indexer: {index: "wazuh-events-v5-pvesbom"}`. Index names must start with
-   `wazuh-events-v5-` (S22).
-3. **Index template (optional).** The default `wazuh-events-v5*` template stores `event.original`
-   without indexing it (S21). pve-sbom filters on `wazuh.agent.id` and the decoder-set marker
-   fields, then parses `_source.event.original`. [I] If you want `run_id` searchable, add a
-   higher-priority template for `wazuh-events-v5-pvesbom*`. You would have to keep it compatible
-   with what the engine writes.
-4. **Retention.** Events streams use the ISM policy `stream-events-policy` (S21). Make sure a
-   complete run stays readable for longer than the pve-sbom inventory interval.
+All [L]. Scripts: `deploy/wazuh/indexer.sh stream|content` (production) or
+`poc/wazuh-push/content/` (lab). Do them in this order:
 
-[I] One unverified detail: whether the standard policy also indexes these lines, as unclassified
-or under another category. Every policy receives a copy of each event (S22). Check this and add a
-filter if needed.
+1. **Output file on every manager node.** Copy the output to
+   `/etc/wazuh-manager/outputs/custom/` (owner `wazuh-manager`, 0640, directory 0750). Outputs
+   are manager files, not indexer content. Once `outputs/custom/` exists, the custom space loads
+   *only* the outputs in it. So the file routes `event.module == pve-sbom` to
+   `wazuh-events-v5-pvesbom` and keeps the two default branches (unclassified, then
+   `wazuh-events-v5-${wazuh.integration.category}`) for anything else.
+2. **Create the data stream as an indexer admin, before the first event.** The manager writes as
+   the indexer user `wazuh-manager`, whose role has only `read` and `index` on `wazuh-events-v5-*`.
+   rc2 ships templates only for the eight category streams. Without this step every record fails
+   with `security_exception: no permissions for [indices:admin/create]` and is dropped. In the lab
+   a whole run was lost that way, with only a WARNING in the manager log. The fix is to clone the
+   stock `wazuh-events-v5-other-template` under the pattern `wazuh-events-v5-pvesbom*` at a higher
+   priority, keeping its mappings, settings and ISM policy, then `PUT _data_stream/wazuh-events-v5-pvesbom`.
+   Re-run this after Wazuh upgrades. *Alternative:* keep only the default output, and the records
+   go to `wazuh-events-v5-other` (the integration's category) with no template step. pve-sbom then
+   filters on `event.module`. [I] This variant was not run.
+3. **Integration and decoder in the draft space** (Content Manager API on the indexer):
+   `POST /_plugins/_content_manager/integrations` (title `pve-sbom`, category `other`), then
+   `POST /_plugins/_content_manager/decoders` with `{"integration": <id>, "resource": <decoder>}`.
+   The decoder:
+   ```yaml
+   name: decoder/pve-sbom/0
+   check:
+     - event.original: "starts_with('{\"pve_sbom\":1,')"
+   normalize:
+     - map:
+         - _pv: parse_json($event.original)
+         - event.module: pve-sbom
+         - event.dataset: pve_sbom.inventory
+         - event.kind: state
+     - map:
+         - trace.id: $_pv.run_id
+         - event.action: $_pv.type
+         - event.sequence: $_pv.n
+     - check:
+         - _pv.vmid: exists()      # production: _pv.target
+       map:
+         - span.id: $_pv.vmid      # production: $_pv.target
+   ```
+4. **Draft policy.** `PUT /_plugins/_content_manager/policy/draft` with `root_decoder` = the
+   decoder id, `integrations` = [the integration id], `index_unclassified_events: false`. The
+   custom space starts empty, with no root decoder, so this decoder is the root of its own tree.
+   Events it doesn't match are not indexed by the custom space.
+5. **Promote twice.** `GET /_plugins/_content_manager/promote?space=draft`, then
+   `POST /_plugins/_content_manager/promote` with that change list. Repeat with `space=test`.
+   Both promotions passed engine validation on the first try. The manager's CMSync loaded the custom
+   space within one `analysisd.cm_sync_interval` (120 s): `Successfully synchronized space 'custom'`.
+6. **Duplicates through the standard policy.** Every event also goes through the standard policy,
+   where these lines are `unclassified`. With the default `index_unclassified_events: false` they
+   are dropped there, and nothing is duplicated. If someone turns that flag on, every record is
+   indexed a second time in `wazuh-events-v5-unclassified`. A standard-space pre-filter prevents
+   that: `POST /_plugins/_content_manager/filters` with `space: standard`, `type: pre-filter`,
+   `check: NOT starts_with($event.original, '{"pve_sbom":1,')`.
+7. **Retention.** The new stream gets ISM policy `stream-events-policy` automatically. It rolls a
+   backing index over at 20 GB per primary shard or 200 M documents, and deletes it 1 h after it
+   was rolled over. At about 6 MB per node and run, a dedicated stream rolls over after
+   thousands of runs, and the newest backing index is never deleted. So the latest run stays
+   readable. Old runs pile up until a rollover; if that matters, give the stream its own ISM policy
+   (for example rollover at 7 days, delete 1 day later).
 
 ### Step 4. How pve-sbom reads it and detects success
 
 For each agent in the Wazuh group (the existing `discovery.agents_in_group`):
 
-1. Find the newest `run_end` for `wazuh.agent.id` that pve-sbom has not processed yet.
-2. Fetch all records with that `run_id`. The run is **complete** only if all of these hold:
+1. Find the newest `run_end` for `wazuh.agent.id` that pve-sbom has not processed yet. [L] One query
+   covers all agents:
+   ```json
+   {"size": 0, "query": {"term": {"event.action": "run_end"}},
+    "aggs": {"agents": {"terms": {"field": "wazuh.agent.id", "size": 10000},
+      "aggs": {"last": {"top_hits": {"size": 1, "sort": [{"@timestamp": "desc"}],
+                                     "_source": ["trace.id", "wazuh.agent"]}}}}}}
+   ```
+2. Fetch all records with that `run_id` **and that agent id**:
+   `bool.filter: [{term: {trace.id: <run_id>}}, {term: {wazuh.agent.id: <id>}}]`, sorted by
+   `event.sequence`, paged with `search_after`. Take `_source.event.original`. [L] The agent id
+   and name come from the manager (`wazuh.agent.id`, `wazuh.agent.name`, `wazuh.agent.groups`), not
+   from the line, so filtering on them stops one node from passing off a run as another's. The
+   run is **complete** only if all of these hold:
    - `run_start` and `run_end` are both present;
-   - the number of records equals `run_end.records`;
+   - the number of distinct `n` equals `run_end.records`;
    - every guest has all `seq` 1..`of` chunks.
+
+   [L] `poc/wazuh-push/verify_run.py` does exactly this. It reassembles each guest and parses it
+   with the unchanged `packages.parse_inventory()`.
    Otherwise treat it as a node failure, and **don't prune**. This matches what `guests.run` does
    today on an SSH error.
 3. A guest with an `error` becomes a `collect_error` machine doc, as today.
@@ -305,9 +413,60 @@ doesn't show up.
 | Inbound access to hypervisors | root SSH key on the pve-sbom host | none |
 | Freshness | when the stage runs | as old as the last timer run |
 | Success signal | immediate, per guest | inferred from the manifest, delayed |
-| Moving parts | ssh | node script + timer, localfile, engine decoder, output, ISM retention |
+| Moving parts | ssh | node script + timer, localfile + agent batch size (and one agent restart), engine integration + decoder + policy, output file on every manager node, data stream + template, ISM retention |
+| Silent loss modes | none (SSH errors are immediate) | [L] five, all caught by the manifest (see [Lab results](#lab-results-500-rc2)) |
 | Who can run code on the hypervisor | holder of the SSH key | config management (script). Also Wazuh group admins **only if** `remote_commands=1` (don't enable). |
 | Depends on Wazuh 5 internals | no | yes: engine content format, `wazuh-events-v5` templates. Still RC as of today. |
+
+---
+
+## Lab results (5.0.0-rc2)
+
+**Setup.** Run on 2026-11-25 and 26 with rootless podman. Images `wazuh/wazuh-indexer`, `wazuh-manager` and
+`wazuh-agent` tag `5.0.0-rc2`, pinned by digest. One indexer, one manager, one agent (`pve1`, id
+`001`) in group `proxmox`. The agent tailed a file written by `poc/wazuh-push/gen_run.py`, which
+builds runs from `tests/fixtures/collect_*.txt` in the `vmid` format. Each run was checked with
+`poc/wazuh-push/verify_run.py`. Reproduce with `poc/wazuh-push/README.md`. Everything in this
+section is [L] unless marked otherwise.
+
+### Answers
+
+| # | Question | Result |
+|---|---|---|
+| 1 | Author and publish a custom decoder and output | Works: output file in `outputs/custom/`, data stream created by an admin, integration and decoder via the Content Manager API, draft policy root decoder, promote draft → test → custom. Details in [Step 3](#step-3-server-configuration). Two steps are easy to miss and fail silently: the data stream (else `indices:admin/create` is denied and events are dropped), and the output-before-sync order. |
+| 2 | `event.original` kept byte for byte? | Yes, in `_source.event.original`, for every line up to 65,279 bytes. Compared byte for byte on 1,155 records in 9 runs, mostly 32 KB lines. It is re-serialized by logcollector's cJSON, so only compact JSON survives unchanged (`\/`, spaces and number formats get rewritten). It cannot be queried. |
+| 3 | Indexed twice by the standard policy? | Not with defaults: the standard policy treats the lines as `unclassified` and `index_unclassified_events` is `false`. With that flag on, every line was indexed twice (`dup-1`: 8 in `-pvesbom`, 8 in `-unclassified`). A standard-space pre-filter stopped it (`dup-2`: 8 in `-pvesbom` only). |
+| 4 | Largest intact line | **65,279 bytes** (newline not counted). That line arrives, with an `ERROR: Large message size` in the agent log. 65,280 bytes and over are **dropped**, not truncated or split. An oversized line can also drop the second good line after it: in `probe-2` (500, 70000, 501, 502, 503, 504 bytes) the lines n=2 *and* n=4 were lost. Logcollector's `fgets(…, 65280)` and a flag that is never reset explain it (`read_json.c`). Keep lines ≤ 32 KB. |
+| 5 | Large run (30 guests × 3000 packages = 6.2 MB, 235 lines ≤ 32,758 bytes) | Default agent: **66 of 235 lines lost** (`big-1`, `big-2`), all the 32 KB lines after about 4.16 MB. With `<batch><size>4MB` applied by a restart: **235/235, in order, byte-identical** (`big-3`). The engine stamped the last line 13 s after the write, and the run was searchable after 33.5 s. Small runs: searchable after 13–30 s (agent batch interval 10 s, engine bulk flush `analysisd.indexer_flush_interval` 20 s). No engine-side drops or throttling seen (`analysisd.event_queue_eps` 0, 32 MB queue). |
+| 6a | Several runs in one file | Works: three 0.7 MB runs appended within 0.2 s, all complete. Runs appended over the whole session (about 54 MB in one file) were each read once. |
+| 6b | Agent restart mid-run | Graceful `wazuh-control restart` right after the write: complete, no duplicates (`restart-2`). **`SIGKILL` 1.5 s after the write: the whole run lost** (`restart-3`, 0/235). Logcollector's bookmark had already passed the run, but the events were still in the agent's memory. |
+| 6c | Agent cut off from the manager | Run written right after the disconnect (`disc-2`, 6.2 MB) and run written after the agent paused (`disc-3`): both **arrived complete about 42 s after reconnecting**. The agent logs `Manager unreachable. Pausing module event production` about 30–40 s after losing the manager, and logcollector then logs `Process locked due to agent is offline`. The buffer is in memory only: when the agent was stopped during an outage (`disc-1`), that run was lost. |
+| 6d | File rotation | Renaming the file and writing a new one: the new file was read from the start, and its run arrived complete 23 s after the write (`rot-1`). In-place truncation was not tested. |
+| 7 | Read path, agent id, `run_id` searchable | See [Step 4](#step-4-how-pve-sbom-reads-it-and-detects-success). Agent id and name are set by the manager in `wazuh.agent.*`. `run_id` is searchable as `trace.id` through the decoder mapping, with no template of our own. The only template is the verbatim clone that the stream needs to exist. |
+| 8 | Retention | `stream-events-policy` attached automatically: rollover at 20 GB per primary shard or 200 M docs, then delete 1 h after rollover. In practice runs are kept until a rollover. |
+
+### What each failure looks like
+
+None of these failures produces an error the node script or pve-sbom can see. The manifest
+(`run_end.records`, `n`, chunk `seq`/`of`) detected every one in the lab, so **it is required, not
+optional**:
+
+| Cause | Trace |
+|---|---|
+| Data stream missing | Manager log: `WARNING: Error indexing document (type security_exception …)` |
+| Agent accumulator full | Agent log: `WARNING: Agent buffer is full: Events may be lost.` (logged once per episode) |
+| Line > 65,279 bytes | Agent log: one `ERROR: Large message size …` per read pass; following drops at debug level only |
+| Agent killed, or stopped while offline | Nothing. The bookmark already covers the run, so it is never re-read. |
+| Record with a different first key | Nothing: the decoder doesn't match, and the standard policy drops the line as unclassified |
+
+Recovery is the next timer run. pve-sbom keeps the previous complete run and reports the node
+as failed only past `max_age`.
+
+### On a real node
+
+[L] The production node runner (`src/pve_sbom/scanners/push/`) on a cluster node (40 guests) wrote 29 lines,
+the longest 32,735 bytes, in 29 s. Its reassembled run matched an SSH scan of the same node. Delivery
+through a real agent to a real manager was not part of that test.
 
 ---
 
@@ -328,15 +487,19 @@ doesn't show up.
 
 ## Could not verify
 
-- **GA behaviour.** All findings are from `v5.0.0-rc2` and the `5.0-rc` docs. GA could differ.
-- **Event retention of `event.original`.** Whether the engine keeps `event.original` in the indexed
-  document for a custom-space decoder. It is in the schema (S21) and decoders read it (S22), but no
-  doc states it is always kept.
-- **Custom-space event duplication.** The exact steps to author and publish a custom-space decoder
-  and output through the 5.0 dashboard or indexer API, and whether the standard policy also indexes
-  the same lines.
-- **Large runs end to end.** Logcollector, batch and EPS behaviour with about 200–300 lines of 32 KB
-  per node run.
+- **GA behaviour.** All findings, lab included, are from `v5.0.0-rc2` and the `5.0-rc` docs. GA could
+  differ: re-run `poc/wazuh-push/` against GA before relying on it. In particular, recheck the line
+  limit, the ×4 accumulator cap and whether a pushed `<batch>` still needs a restart.
+- **A real cluster end to end.** The lab had one containerized agent and one manager. Not tested:
+  several nodes pushing at once to one manager, a manager cluster (the output file must be on every
+  manager node), agents on Proxmox itself, or a long-lived deployment where the stream rolls over.
+- **The `wazuh-events-v5-other` variant** (no own stream or template). Designed, not run.
+- **In-place truncation of the run file** (as opposed to rename and recreate).
+- **Settled by the lab** (moved to [Lab results](#lab-results-500-rc2)): whether `event.original` is
+  kept (yes, byte for byte for compact JSON); the exact steps to publish custom content (Content
+  Manager API, plus the data stream and manager output file); duplication through the standard
+  policy (only with unclassified indexing on; a pre-filter stops it); large runs end to end (they
+  work only with a bigger agent batch).
 - **Docs vs. source disagreement on Active Response.** The 5.0-rc page says Wazuh "stores the
   results of each active response" in `wazuh-active-responses*` (S25). The source and the repo docs
   show that this stream holds the **request** documents written by the Alerting channel, and that
@@ -352,7 +515,7 @@ All `wazuh/wazuh` paths are at tag `v5.0.0-rc2`:
 
 | ID | Source | Covers |
 |---|---|---|
-| S1 | Release `v5.0.0-rc2` notes, https://github.com/wazuh/wazuh/releases/tag/v5.0.0-rc2 (published 2026-10-30). Tag list: no `v5.0.0` GA tag as of 2026-11-25. | 5.0 RC |
+| S1 | Release `v5.0.0-rc2` notes, https://github.com/wazuh/wazuh/releases/tag/v5.0.0-rc2 (published 2026-10-30). Tag and release list re-checked 2026-11-26: no `v5.0.0` GA tag or release. | 5.0 RC |
 | S2 | https://groups.google.com/g/wazuh/c/aD4iCWMN4Yc (Aug 2026, secondary): 5.0 still beta, stable is 4.14.x | context |
 | S3 | `docs/ref/modules/active-response/README.md` | 5.0-rc2 |
 | S4 | `docs/ref/modules/active-response/architecture.md`; `framework/wazuh/core/indexer/active_response.py` (`AR_INDEX`, `EVENT_INDEX_PATTERN`, `AR_SCHEMA`) | 5.0-rc2 |

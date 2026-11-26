@@ -1,0 +1,27 @@
+# Copy to /etc/wazuh-manager/outputs/custom/ on every manager node (owner wazuh-manager, 0640).
+# Once outputs/custom/ exists, the custom space loads ONLY the outputs in it (not outputs/default/),
+# so this file also keeps the default routing for any other custom-space content.
+name: output/pvesbom-indexer/0
+enabled: true
+
+metadata:
+  module: pve-sbom
+  title: pve-sbom inventory to its own data stream
+  description: Routes pve-sbom records to wazuh-events-v5-pvesbom, everything else as the default output does
+
+outputs:
+  - first_of:
+    - check: $event.module == pve-sbom
+      then:
+        - wazuh-indexer:
+            index: "wazuh-events-v5-pvesbom"
+
+    - check: index_unclassified_events($wazuh.integration.category)
+      then:
+        - wazuh-indexer:
+            index: "wazuh-events-v5-unclassified"
+
+    - check: string_not_equal($wazuh.integration.category, "unclassified")
+      then:
+        - wazuh-indexer:
+            index: "wazuh-events-v5-${wazuh.integration.category}"

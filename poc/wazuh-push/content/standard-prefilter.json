@@ -1,0 +1,14 @@
+{
+  "space": "standard",
+  "resource": {
+    "name": "filter/drop-pve-sbom/0",
+    "enabled": true,
+    "type": "pre-filter",
+    "metadata": {
+      "title": "drop-pve-sbom",
+      "author": "pve-sbom",
+      "description": "Keep pve-sbom inventory records out of the standard policy (they are handled by the custom space). Only needed if index_unclassified_events is on for the standard policy."
+    },
+    "check": "NOT starts_with($event.original, '{\"pve_sbom\":1,')"
+  }
+}
